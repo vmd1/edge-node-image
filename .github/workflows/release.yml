@@ -1,8 +1,11 @@
 name: release
 # Tag vX.Y.Z -> build amd64, sign, and publish to the rolling channel release (stable-amd64) that nodes follow.
+# schedule -> weekly rebuild with latest packages; version is weekly-YYYYMMDD, publishes to stable-amd64.
 on:
   push:
     tags: ["v*"]
+  schedule:
+    - cron: '0 2 * * 1'   # Monday 02:00 UTC
   # Build and sign a test version without touching the stable channel; the release directory is attached to the run as an artifact.
   workflow_dispatch:
     inputs:
@@ -35,6 +38,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: version (weekly builds)
+        if: github.event_name == 'schedule'
+        run: echo "EDGE_REL_VERSION=weekly-$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
       - name: signing key
         env:
           KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
@@ -91,7 +97,7 @@ jobs:
           path: release-${{ matrix.arch }}
           retention-days: 7
       - name: publish to the channel (candidate for -rc tags, stable otherwise)
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

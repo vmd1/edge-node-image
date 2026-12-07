@@ -58,3 +58,10 @@ func TestBatchesOfTwoNeverTakeAWholeRegion(t *testing.T) {
 		t.Fatal("uneven batching")
 	}
 }
+
+func TestImageNodesSkipsNodesWithoutTheImage(t *testing.T) {
+	got := imageNodes("hera-02 0.3.0\nhades-01 \nares-01 0.2.1\nhades-02")
+	if strings.Join(got, ",") != "ares-01,hera-02" {
+		t.Fatalf("%v", got)
+	}
+}

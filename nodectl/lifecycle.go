@@ -2,10 +2,12 @@ package nodectl
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	pb "github.com/vmd1/edge-node-image/gen/nodedv1"
@@ -74,12 +76,16 @@ func (e *env) rollout(ctx context.Context, args []string) error {
 	from := fs.String("from", "", "start at this node (earlier nodes in the order are skipped)")
 	cfg := fs.Bool("config", false, "watch a config revision instead: wait until every node reports config-state applied")
 	resume := fs.Bool("resume", true, "skip nodes already running the target version")
+	parallel := fs.Int("parallel", 1, "nodes updated at the same time")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	nodes, err := nodeNames(ctx)
 	if err != nil {
 		return err
+	}
+	if *parallel < 1 {
+		return fmt.Errorf("--parallel must be at least 1")
 	}
 	if *cfg {
 		return e.configRollout(ctx, nodes, *settle)
@@ -98,22 +104,28 @@ func (e *env) rollout(ctx context.Context, args []string) error {
 	}
 	target := version
 	if target == "" {
-		cl, closeFn, err := e.dial(ctx, order[0])
-		if err != nil {
-			return err
+		// ask every node, not just the first: the canary may be current while others are behind
+		for _, n := range order {
+			cl, closeFn, err := e.dial(ctx, n)
+			if err != nil {
+				return err
+			}
+			r, err := cl.CheckUpdate(ctx, &pb.CheckUpdateRequest{})
+			closeFn()
+			if err != nil {
+				return fmt.Errorf("%s: %w", n, err)
+			}
+			if r.NewestVersion != "" {
+				target = r.NewestVersion
+				break
+			}
 		}
-		r, err := cl.CheckUpdate(ctx, &pb.CheckUpdateRequest{})
-		closeFn()
-		if err != nil {
-			return err
-		}
-		target = r.NewestVersion
 		if target == "" {
-			fmt.Printf("fleet is up to date (%s on %s)\n", r.CurrentVersion, order[0])
+			fmt.Println("fleet is up to date")
 			return nil
 		}
 	}
-	fmt.Printf("rollout to %s, order: %s (settle %s, health gate between nodes)\n", target, strings.Join(order, " > "), *settle)
+	fmt.Printf("rollout to %s, order: %s (%d at a time, settle %s, health gate between batches)\n", target, strings.Join(order, " > "), *parallel, *settle)
 	if !e.yes {
 		fmt.Println("dry run: re-run with --yes to do it")
 		return nil
@@ -122,28 +134,50 @@ func (e *env) rollout(ctx context.Context, args []string) error {
 	if err := e.fleetHealth(ctx); err != nil {
 		return fmt.Errorf("refusing to start on an unhealthy fleet: %w", err)
 	}
-	for i, n := range order {
+	// nodes already on the target are dropped before batching, so every batch does real work
+	var pending []string
+	for _, n := range order {
 		cl, closeFn, err := e.dial(ctx, n)
 		if err != nil {
-			return fmt.Errorf("%s: %w (stopped before touching it; resume with --from %s)", n, err, n)
+			return fmt.Errorf("%s: %w (nothing was changed)", n, err)
 		}
-		s, err := cl.Status(ctx, &pb.StatusRequest{})
-		if err != nil {
-			closeFn()
-			return fmt.Errorf("%s: %w", n, err)
-		}
-		if *resume && s.ImageVersion == target {
-			fmt.Printf("%s already runs %s, skipping\n", n, target)
-			closeFn()
-			continue
-		}
-		fmt.Printf("\n== [%d/%d] %s: %s -> %s\n", i+1, len(order), n, s.ImageVersion, target)
-		err = update(ctx, e, cl, n, target)
+		st, err := cl.Status(ctx, &pb.StatusRequest{})
 		closeFn()
 		if err != nil {
-			return fmt.Errorf("%s failed: %w\nrollout stopped; the remaining nodes were not touched (resume with: nodectl --yes rollout --from %s %s)", n, err, n, target)
+			return fmt.Errorf("%s: %w (nothing was changed)", n, err)
 		}
-		if i == len(order)-1 {
+		if *resume && st.ImageVersion == target {
+			fmt.Printf("%s already runs %s, skipping\n", n, target)
+			continue
+		}
+		pending = append(pending, n)
+	}
+	todo := batches(pending, *parallel)
+	for i, batch := range todo {
+		names := strings.Join(batch, " ")
+		fmt.Printf("\n== batch %d/%d: %s -> %s\n", i+1, len(todo), names, target)
+		// every node of a batch is allowed to finish: abandoning one mid-update would leave it cordoned
+		errs := make([]error, len(batch))
+		var wg sync.WaitGroup
+		for j, n := range batch {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cl, closeFn, err := e.dial(ctx, n)
+				if err == nil {
+					err = update(ctx, e, cl, n, target)
+					closeFn()
+				}
+				if err != nil {
+					errs[j] = fmt.Errorf("%s failed: %w", n, err)
+				}
+			}()
+		}
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			return fmt.Errorf("%w\nrollout stopped; later batches were not touched", err)
+		}
+		if i == len(todo)-1 {
 			break
 		}
 		fmt.Printf("settling %s, then the health gate\n", *settle)
@@ -153,11 +187,22 @@ func (e *env) rollout(ctx context.Context, args []string) error {
 		case <-time.After(*settle):
 		}
 		if err := e.fleetHealth(ctx); err != nil {
-			return fmt.Errorf("health gate failed after %s: %w\nrollout stopped; consider `nodectl --yes rollback %s <previous version>`", n, err, n)
+			return fmt.Errorf("health gate failed after %s: %w\nrollout stopped; consider `nodectl --yes rollback <node> <previous version>`", names, err)
 		}
 	}
 	fmt.Println("\nrollout complete")
 	return nil
+}
+
+func batches(nodes []string, size int) [][]string {
+	var out [][]string
+	for len(nodes) > size {
+		out, nodes = append(out, nodes[:size]), nodes[size:]
+	}
+	if len(nodes) > 0 {
+		out = append(out, nodes)
+	}
+	return out
 }
 
 func indexOf(s []string, v string) int {

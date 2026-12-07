@@ -1,0 +1,25 @@
+name: rollout-image
+# nodectl + kubectl, run by the weekly rollout CronJob in the homelab cluster.
+on:
+  push:
+    branches: [main]
+    paths: [rollout/**, nodectl/**, cmd/nodectl/**, gen/**, go.mod, go.sum, .github/workflows/rollout-image.yml]
+  pull_request:
+    paths: [rollout/**, .github/workflows/rollout-image.yml, nodectl/**]
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f rollout/Dockerfile -t ghcr.io/vmd1/edge-rollout:latest .
+      - name: push
+        if: github.event_name == 'push'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push ghcr.io/vmd1/edge-rollout:latest

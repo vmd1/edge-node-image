@@ -285,20 +285,29 @@ func writeMaybeEncrypted(name string, data []byte) error {
 	return nil
 }
 
+// nodeNames is the fleet: only nodes running the edge image, which annotate themselves with its version. There is no
+// fallback to all nodes, so a rollout can never reach a machine without noded.
 func nodeNames(ctx context.Context) ([]string, error) {
-	out, err := kubectl(ctx, "get", "nodes", "-l", "node.vmd1.dev/image-version", "-o", "name")
-	if err != nil || out == "" {
-		out, err = kubectl(ctx, "get", "nodes", "-o", "name")
-	}
+	out, err := kubectl(ctx, "get", "nodes", "-o", `jsonpath={range .items[*]}{.metadata.name}{" "}{.metadata.annotations.node\.vmd1\.dev/image-version}{"\n"}{end}`)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list nodes: %w: %s", err, out)
 	}
+	n := imageNodes(out)
+	if len(n) == 0 {
+		return nil, fmt.Errorf("no node carries the node.vmd1.dev/image-version annotation")
+	}
+	return n, nil
+}
+
+func imageNodes(out string) []string {
 	var n []string
-	for _, l := range strings.Fields(out) {
-		n = append(n, strings.TrimPrefix(l, "node/"))
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) == 2 {
+			n = append(n, f[0])
+		}
 	}
 	sort.Strings(n)
-	return n, nil
+	return n
 }
 
 // fleetHealth runs Health on every node; it is the gate used before and between rollout steps.

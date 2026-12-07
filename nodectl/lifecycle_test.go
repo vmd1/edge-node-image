@@ -42,3 +42,26 @@ func TestRolloutOrderWithoutCanaryInFleet(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func TestBatchesOfTwoNeverTakeAWholeRegion(t *testing.T) {
+	order := rolloutOrder([]string{"ares-01", "ares-02", "hera-01", "hera-02", "zeus-01", "zeus-02"}, "hera-02")
+	got := batches(order, 2)
+	if len(got) != 3 {
+		t.Fatalf("%v", got)
+	}
+	for _, b := range got {
+		if len(b) != 2 || region(b[0]) == region(b[1]) {
+			t.Fatalf("batch within one region: %v", got)
+		}
+	}
+	if len(batches(nil, 2)) != 0 || len(batches(order[:3], 2)) != 2 {
+		t.Fatal("uneven batching")
+	}
+}
+
+func TestImageNodesSkipsNodesWithoutTheImage(t *testing.T) {
+	got := imageNodes("hera-02 0.3.0\nhades-01 \nares-01 0.2.1\nhades-02")
+	if strings.Join(got, ",") != "ares-01,hera-02" {
+		t.Fatalf("%v", got)
+	}
+}

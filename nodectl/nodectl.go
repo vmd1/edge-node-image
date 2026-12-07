@@ -32,7 +32,7 @@ const usage = `usage: nodectl [--addr host:port] [--no-kube] [--yes] <command> [
   reboot   <node>                   drain, reboot, wait, uncordon                     (needs --yes)
   registry <node> show|set [--mirror URL] [--fallback URL]
   channel  <node> show|set <url>|reset   update source (https release directory)
-  rollout  [version] [--canary N] [--settle 10m] [--from N] [--config]   rolling update with health gates (needs --yes)
+  rollout  [version] [--canary N] [--settle 10m] [--from N] [--parallel N] [--config]   rolling update with health gates (needs --yes)
   reset    <node> [--wipe k3s|all-var] [--keep-node-object] [--force] [--confirm N]   wipe /var, back to first boot (needs --yes)
   hard-reset <node> [--timeout 10m]   ask the platform adapter to power cycle it (needs --yes; for an unreachable noded)
   config   <node> show|validate -f F|diff -f F|set -f F [--ttl 4h]|clear   declarative node config

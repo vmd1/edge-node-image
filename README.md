@@ -32,6 +32,10 @@ The plan, decisions and roadmap live in the homelab repo: `docs/edge-node-image.
 
 ## Releases
 
+A weekly rebuild, or any change to [`rebuild-request`](rebuild-request) on `main`, builds with the latest Debian
+packages and publishes straight to `stable-amd64`. For an urgent rebuild, replace the line in that file with the
+current UTC time and push.
+
 Nodes follow a rolling GitHub release: `stable-amd64`, or `candidate-amd64` for release candidates. Files are the UKI,
 the xz-compressed root and verity partitions, `SHA256SUMS` and its detached signature; nodes accept only manifests
 signed by the baked release key. Update one node at a time with `nodectl --yes update <node>` or the whole fleet with

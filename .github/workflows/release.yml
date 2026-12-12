@@ -1,9 +1,12 @@
 name: release
 # Tag vX.Y.Z -> build amd64, sign, and publish to the rolling channel release (stable-amd64) that nodes follow.
-# schedule -> weekly rebuild with latest packages; version is <latest tag>.YYYYMMDD, publishes to stable-amd64.
+# schedule -> weekly rebuild with latest packages; version is <latest tag>.YYYYMMDDHHMM, publishes to stable-amd64.
+# change to rebuild-request on main -> the same rebuild on demand, for urgent security fixes.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [rebuild-request]   # ignored for tag pushes
   schedule:
     - cron: '0 2 * * 1'   # Monday 02:00 UTC
   # Build and sign a test version without touching the stable channel; the release directory is attached to the run as an artifact.
@@ -16,6 +19,10 @@ on:
         description: "mkosi profile (debug: serial autologin for VM tests; the disk image is attached to the run). Empty: the release build."
         required: false
         default: ""
+
+concurrency:
+  group: release-${{ github.ref_type == 'branch' && 'rebuild' || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -40,14 +47,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: version (weekly builds)
-        if: github.event_name == 'schedule'
+      - name: version (weekly and requested rebuilds)
+        if: github.event_name == 'schedule' || (github.event_name == 'push' && github.ref_type == 'branch')
         # numeric, so sysupdate sorts it above the tagged release it is based on and below the next one
         run: |
           base=$(git tag --list 'v*' --sort=-v:refname | head -1)
           base=${base#v}; base=${base%%-*}
           test -n "$base" || { echo "no v* tag to base the version on"; exit 1; }
-          echo "EDGE_REL_VERSION=$base.$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+          echo "EDGE_REL_VERSION=$base.$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
       - name: signing key
         env:
           KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
